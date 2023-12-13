@@ -16,14 +16,14 @@ RUST_LOG=info \
     --stats true \
     ./target/release/rllm-server \
     --verbose --port 8080 --aicirt ../aicirt/target/release/aicirt \
-    --model-id $MODEL --tokenizer $TOK \
+    --model $MODEL --tokenizer $TOK \
     "$@"
 else
 RUST_BACKTRACE=1 \
 RUST_LOG=info,rllm=debug,aicirt=info \
     cargo run $REL --bin rllm-server -- \
     --verbose --port 8080 --aicirt ../aicirt/target/release/aicirt \
-    --model-id $MODEL --tokenizer $TOK \
+    --model $MODEL --tokenizer $TOK \
     "$@"
 fi
 

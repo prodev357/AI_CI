@@ -1,0 +1,14 @@
+// For format details, see https://aka.ms/devcontainer.json
+{
+	"name": "AICI Client-side",
+	"build": {
+		"dockerfile": "../Dockerfile-client",
+		"context": ".."
+	},
+	"remoteUser": "root",
+	"containerUser": "root",
+	"mounts": [
+		"source=profile,target=/root,type=volume",
+		"target=/root/.vscode-server,type=volume"
+	]
+}

@@ -30,7 +30,6 @@ docker run \
 		--gpus=all \
 		--shm-size=8g \
         --mount source=profile,target=/root,type=volume \
-		--mount target=/root/.vscode-server,type=volume \
 		-p $PORT:$PORT \
 		$DOCKER_ARGS \
     aici/vllm-openai \

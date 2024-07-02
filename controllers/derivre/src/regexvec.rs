@@ -47,6 +47,10 @@ impl StateID {
     pub fn is_dead(&self) -> bool {
         *self == Self::DEAD
     }
+
+    pub fn new(id: u32) -> Self {
+        Self(id)
+    }
 }
 
 impl Debug for StateID {
@@ -62,14 +66,19 @@ impl Debug for StateID {
 }
 
 #[derive(Clone)]
+pub struct AlphabetInfo {
+    mapping: [u8; 256],
+    inv_mapping: [Option<u8>; 256],
+    size: usize,
+}
+
+#[derive(Clone)]
 pub struct RegexVec {
     exprs: ExprSet,
     deriv: DerivCache,
     next_byte: NextByteCache,
+    alpha: AlphabetInfo,
     lazy: SimpleVob,
-    alphabet_mapping: Vec<u8>,
-    inv_alphabet_mapping: Vec<Option<u8>>,
-    alphabet_size: usize,
     rx_list: Vec<ExprRef>,
     rx_sets: VecHashCons,
     state_table: Vec<StateID>,
@@ -122,6 +131,10 @@ impl RegexVec {
             acc.push(ast);
         }
         Ok(Self::new_with_exprset(&exprset, &acc, None))
+    }
+
+    pub fn alpha(&self) -> &AlphabetInfo {
+        &self.alpha
     }
 
     pub fn lazy_regexes(&self) -> &SimpleVob {
@@ -178,18 +191,10 @@ impl RegexVec {
         res
     }
 
-    pub fn alphabet_mapping(&self) -> &[u8] {
-        &self.alphabet_mapping
-    }
-
-    pub fn alphabet_size(&self) -> usize {
-        self.alphabet_size
-    }
-
     #[inline(always)]
     pub fn transition(&mut self, state: StateID, b: u8) -> StateID {
-        let mapped = self.alphabet_mapping[b as usize] as usize;
-        let idx = state.as_usize() * self.alphabet_size + mapped;
+        let mapped = self.alpha.map(b);
+        let idx = state.as_usize() * self.alpha.len() + mapped;
         let new_state = self.state_table[idx];
         if new_state != StateID::MISSING {
             new_state
@@ -277,7 +282,7 @@ impl RegexVec {
         }
         let next_byte = match next_byte {
             NextByte::ForcedByte(b) => {
-                if let Some(b) = self.inv_alphabet_mapping[b as usize] {
+                if let Some(b) = self.alpha.inv_map(b as usize) {
                     NextByte::ForcedByte(b)
                 } else {
                     NextByte::SomeBytes
@@ -318,7 +323,7 @@ impl RegexVec {
     }
 
     pub fn has_error(&self) -> bool {
-        self.alphabet_size == 0
+        self.alpha.has_error()
     }
 
     pub fn get_error(&self) -> Option<String> {
@@ -350,8 +355,8 @@ impl RegexVec {
             self.state_descs.len(),
             self.num_transitions,
             self.num_bytes(),
-            self.alphabet_size,
-            if self.alphabet_size == 0 {
+            self.alpha.len(),
+            if self.has_error() {
                 "ERROR"
             } else { "" }
         )
@@ -361,10 +366,10 @@ impl RegexVec {
         let mut used = HashSet::new();
         let mut designated_bytes = vec![];
         for b in 0..=255 {
-            let m = self.alphabet_mapping[b];
+            let m = self.alpha.map(b);
             if !used.contains(&m) {
                 used.insert(m);
-                designated_bytes.push(b as u8);
+                designated_bytes.push(b);
             }
         }
 
@@ -382,14 +387,14 @@ impl RegexVec {
         }
 
         assert!(!self.state_table.contains(&StateID::MISSING));
-        let mut res = self.alphabet_mapping.clone();
+        let mut res = self.alpha.mapping.to_vec();
         res.extend(self.state_table.iter().map(|s| s.as_u32() as u8));
         res
     }
 
     pub fn print_state_table(&self) {
         let mut state = 0;
-        for row in self.state_table.chunks(self.alphabet_size) {
+        for row in self.state_table.chunks(self.alpha.len()) {
             println!("state: {}", state);
             for (b, &new_state) in row.iter().enumerate() {
                 println!("  s{:?} -> {:?}", b, new_state);
@@ -399,13 +404,8 @@ impl RegexVec {
     }
 }
 
-// private implementation
-impl RegexVec {
-    pub(crate) fn new_with_exprset(
-        exprset: &ExprSet,
-        rx_list: &[ExprRef],
-        lazy: Option<SimpleVob>,
-    ) -> Self {
+impl AlphabetInfo {
+    pub fn from_exprset(exprset: &ExprSet, rx_list: &[ExprRef]) -> (Self, ExprSet, Vec<ExprRef>) {
         assert!(exprset.alphabet_size() == 256);
         let compress = true;
 
@@ -434,8 +434,8 @@ impl RegexVec {
             )
         };
 
-        let mut inv_alphabet_mapping = vec![None; alphabet_size];
-        let mut num_mappings = vec![0; alphabet_size];
+        let mut inv_alphabet_mapping = [None; 256];
+        let mut num_mappings = [0; 256];
         for (i, &b) in mapping.iter().enumerate() {
             inv_alphabet_mapping[b as usize] = Some(i as u8);
             num_mappings[b as usize] += 1;
@@ -451,6 +451,43 @@ impl RegexVec {
             exprset.expr_to_string_with_info(rx_list[0])
         );
 
+        let alpha = AlphabetInfo {
+            mapping: mapping.try_into().unwrap(),
+            inv_mapping: inv_alphabet_mapping,
+            size: alphabet_size,
+        };
+        (alpha, exprset, rx_list.to_vec())
+    }
+
+    pub fn map(&self, b: u8) -> usize {
+        self.mapping[b as usize] as usize
+    }
+
+    pub fn inv_map(&self, v: usize) -> Option<u8> {
+        self.inv_mapping[v]
+    }
+
+    pub fn len(&self) -> usize {
+        self.size
+    }
+
+    pub fn has_error(&self) -> bool {
+        self.size == 0
+    }
+
+    pub fn enter_error_state(&mut self) {
+        self.size = 0;
+    }
+}
+
+// private implementation
+impl RegexVec {
+    pub(crate) fn new_with_exprset(
+        exprset: &ExprSet,
+        rx_list: &[ExprRef],
+        lazy: Option<SimpleVob>,
+    ) -> Self {
+        let (alpha, exprset, rx_list) = AlphabetInfo::from_exprset(exprset, rx_list);
         let num_ast_nodes = exprset.len();
 
         let mut rx_sets = VecHashCons::new();
@@ -464,11 +501,9 @@ impl RegexVec {
             next_byte: NextByteCache::new(),
             lazy: lazy.unwrap_or_else(|| SimpleVob::alloc(rx_list.len())),
             exprs: exprset,
-            alphabet_mapping: mapping,
-            inv_alphabet_mapping,
+            alpha,
             rx_list,
             rx_sets,
-            alphabet_size,
             state_table: vec![],
             state_descs: vec![],
             num_transitions: 0,
@@ -485,16 +520,16 @@ impl RegexVec {
         r.append_state(r.state_descs[0].clone());
         // in fact, transition from MISSING and DEAD should both lead to DEAD
         r.state_table.fill(StateID::DEAD);
-        assert!(r.alphabet_size > 0);
+        assert!(r.alpha.len() > 0);
         r
     }
 
     fn append_state(&mut self, state_desc: StateDesc) {
-        let mut new_states = vec![StateID::MISSING; self.alphabet_size];
+        let mut new_states = vec![StateID::MISSING; self.alpha.len()];
         self.state_table.append(&mut new_states);
         self.state_descs.push(state_desc);
         if self.state_descs.len() >= self.max_states {
-            self.enter_error_state();
+            self.alpha.enter_error_state();
         }
     }
 
@@ -567,7 +602,7 @@ impl RegexVec {
         let cost = self.exprs.cost - c0;
         self.fuel = self.fuel.saturating_sub(cost);
         if self.fuel == 0 {
-            self.enter_error_state();
+            self.alpha.enter_error_state();
         }
         if false && cost > 40 {
             println!(
@@ -578,10 +613,6 @@ impl RegexVec {
             );
         }
         self.insert_state(vec_desc)
-    }
-
-    fn enter_error_state(&mut self) {
-        self.alphabet_size = 0;
     }
 }
 
